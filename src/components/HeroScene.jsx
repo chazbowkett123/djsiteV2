@@ -1,15 +1,19 @@
 import { useRef, useMemo, useEffect, Suspense, Component } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { useGLTF, Float }             from '@react-three/drei'
+import { useGLTF, Float, Environment } from '@react-three/drei'
 import * as THREE                      from 'three'
 import { useAudioData }               from '../context/AudioVisualizerBridge'
 
-// ── Mobile camera FOV ─────────────────────────────────────────────────────────
+// ── Mobile camera setup ───────────────────────────────────────────────────────
+// Portrait mobile has a narrow aspect ratio (~0.46) which crops the wide logo.
+// Pull the camera back and widen FOV so the full model is always in frame.
 function MobileCameraFOV() {
   const { camera } = useThree()
   useEffect(() => {
     const update = () => {
-      camera.fov = window.innerWidth < 768 ? 65 : 50
+      const mobile = window.innerWidth < 768
+      camera.fov = mobile ? 68 : 50
+      camera.position.z = mobile ? 9 : 6
       camera.updateProjectionMatrix()
     }
     update()
@@ -73,16 +77,16 @@ const GRID_VERT = /* glsl */`
     float wHigh   = exp(-pow((t - 1.0) * 3.5, 2.0));
 
     // Per-band displacement: undulate across X so each "slice" looks like a waveform
-    float bassD  = sin(pos.x * 0.8 + uTime * 1.4) * uBass  * 1.2 * wBass;
-    float midD   = sin(pos.x * 1.6 + uTime * 2.2) * uMid   * 0.9 * wMid
-                 + sin(pos.x * 3.2 + uTime * 3.1) * uMid   * 0.4 * wMid;
-    float highD  = sin(pos.x * 5.0 + uTime * 6.0) * uHighFreq * 0.5 * wHigh
-                 + cos(pos.x * 9.0 + uTime * 9.5) * uHighFreq * 0.25 * wHigh;
+    float bassD  = sin(pos.x * 0.8 + uTime * 1.4) * uBass  * 2.4 * wBass;
+    float midD   = sin(pos.x * 1.6 + uTime * 2.2) * uMid   * 1.6 * wMid
+                 + sin(pos.x * 3.2 + uTime * 3.1) * uMid   * 0.7 * wMid;
+    float highD  = sin(pos.x * 5.0 + uTime * 6.0) * uHighFreq * 0.9 * wHigh
+                 + cos(pos.x * 9.0 + uTime * 9.5) * uHighFreq * 0.45 * wHigh;
 
     // ── Kick shockwave travels across the whole spectrum simultaneously
     float dist   = length(pos.xz);
-    float shock  = sin(dist * 5.0 - uTime * 22.0) * uKick * 0.80 * exp(-dist * 0.14);
-    float heave  = uKick * 0.30 * exp(-dist * 0.06);
+    float shock  = sin(dist * 5.0 - uTime * 22.0) * uKick * 1.4 * exp(-dist * 0.14);
+    float heave  = uKick * 0.55 * exp(-dist * 0.06);
 
     float totalY = bassD + midD + highD + shock + heave;
     pos.y   += totalY;
@@ -116,11 +120,11 @@ const GRID_FRAG = /* glsl */`
     col            = mix(col, white, clamp(vDistort * 0.5 + uKick * 0.8, 0.0, 1.0));
 
     // Brightness: each band's zone glows brighter when that band is active
-    float bassGlow  = (1.0 - clamp(vBand * 2.5, 0.0, 1.0)) * uBass * 0.6;
-    float midGlow   = exp(-pow((vBand - 0.5) * 4.0, 2.0))  * uMid  * 0.5;
-    float highGlow  = clamp((vBand - 0.7) * 3.3, 0.0, 1.0) * uHighFreq * 0.5;
+    float bassGlow  = (1.0 - clamp(vBand * 2.5, 0.0, 1.0)) * uBass * 1.1;
+    float midGlow   = exp(-pow((vBand - 0.5) * 4.0, 2.0))  * uMid  * 0.9;
+    float highGlow  = clamp((vBand - 0.7) * 3.3, 0.0, 1.0) * uHighFreq * 0.9;
 
-    float intensity = 0.05 + bassGlow + midGlow + highGlow + vDistort * 0.5 + uKick * 0.4;
+    float intensity = 0.04 + bassGlow + midGlow + highGlow + vDistort * 0.7 + uKick * 0.7;
     intensity      *= 0.88 + sin(uTime * 1.8) * 0.12;
 
     gl_FragColor    = vec4(col * intensity, intensity * 0.9);
@@ -230,8 +234,8 @@ function useLogoAnimation(mouseRef, audioDataRef) {
 
   useFrame((state) => {
     if (!groupRef.current) return
-    const t    = state.clock.elapsedTime
-    const { high = 0 } = audioDataRef?.current ?? {}
+    const t = state.clock.elapsedTime
+    const { high = 0, bass = 0.05, kick = 0 } = audioDataRef?.current ?? {}
 
     // Sway ±25° — never shows back
     groupRef.current.rotation.y = Math.sin(t * 0.4) * 0.44
@@ -245,13 +249,12 @@ function useLogoAnimation(mouseRef, audioDataRef) {
     // Logo scale stays fixed — only brightness reacts to audio
     groupRef.current.scale.setScalar(1.0)
 
-    // Brightness tied to spectral centroid (high = rate-of-change of waveform ≈ perceptual brightness)
-    // At rest (high≈0): dim blue. As the song gets brighter/busier: logo glows cyan-white.
     emitRef.current.forEach((mat) => {
       if (!mat) return
-      mat.emissiveIntensity = 0.25 + high * 2.4
-      // Hue shifts from deep blue (0.62) toward cyan-white (0.52) with spectral centroid
-      mat.emissive.setHSL(0.62 - high * 0.10, 1.0, 0.45 + high * 0.25)
+      // Base glow from spectral centroid (brightness), boosted by bass weight and kick flashes
+      mat.emissiveIntensity = 0.15 + high * 3.5 + bass * 0.9 + kick * 1.5
+      // Hue: deep blue at rest → cyan on bright/trebly → near-white flash on kick
+      mat.emissive.setHSL(0.62 - high * 0.12 - kick * 0.06, 1.0, 0.4 + high * 0.35 + kick * 0.15)
     })
   })
 
@@ -259,7 +262,7 @@ function useLogoAnimation(mouseRef, audioDataRef) {
 }
 
 function GLBModel({ mouseRef, audioDataRef }) {
-  const { scene }              = useGLTF('/logo.glb')
+  const { scene }              = useGLTF(import.meta.env.BASE_URL + 'logo.glb')
   const { groupRef, emitRef }  = useLogoAnimation(mouseRef, audioDataRef)
 
   const cloned = useMemo(() => {
@@ -267,12 +270,24 @@ function GLBModel({ mouseRef, audioDataRef }) {
     const c = scene.clone(true)
     c.traverse((child) => {
       if (!child.isMesh) return
-      child.material = child.material.clone()
-      child.material.emissive          = new THREE.Color('#0070FF')
-      child.material.emissiveIntensity  = 0.35
-      child.material.toneMapped         = false
-      child.castShadow                  = true
-      // Register for per-frame emissive updates
+      // Replace with a MeshStandardMaterial tuned for dark chrome:
+      //   metalness=1   → fully metallic (no diffuse, only specular/env reflections)
+      //   roughness=0.08 → near-mirror finish with tight specular highlights
+      //   color=#111111  → very dark base so reflections pop rather than washing out
+      //   envMapIntensity → controls how strongly the HDR environment reflects
+      child.material = new THREE.MeshStandardMaterial({
+        // Dark navy-steel base: dark enough to feel premium, light enough
+        // that the environment reflections have contrast to show against
+        color:             new THREE.Color(0x1a2035),
+        metalness:         1.0,
+        roughness:         0.05,   // near-mirror — tight specular highlights
+        emissive:          new THREE.Color('#0050CC'),
+        emissiveIntensity: 0.4,
+        envMapIntensity:   3.5,    // strong env reflections = visible chrome look
+        toneMapped:        false,
+      })
+      child.castShadow    = true
+      child.receiveShadow = true
       emitRef.current[idx++] = child.material
     })
     return c
@@ -316,36 +331,36 @@ class ModelErrorBoundary extends Component {
 // Sustained bass energy expands concentric torus rings outward from origin.
 // Distinct from kick (transient) — these represent the ongoing low-end weight.
 function BassRings({ audioDataRef }) {
-  const COUNT   = 4
+  const COUNT   = 6
   const ringsRef = useRef([])
   const phaseRef = useRef(Array.from({ length: COUNT }, (_, i) => i / COUNT))
 
   useFrame((state) => {
-    const t = state.clock.elapsedTime
     const { bass = 0.05, kick = 0 } = audioDataRef?.current ?? {}
-    // Each ring advances at a rate proportional to bass level
-    const speed = 0.4 + bass * 1.4 + kick * 0.8
+    // Speed scales dramatically with bass — on a drop rings race outward
+    const speed = 0.3 + bass * 3.5 + kick * 2.0
     phaseRef.current = phaseRef.current.map(p => (p + speed * 0.008) % 1)
+
+    // Max radius also scales with bass: quiet = compact, drop = rings reach the horizon
+    const maxRadius = 4.0 + bass * 7.0
 
     ringsRef.current.forEach((mesh, i) => {
       if (!mesh) return
       const phase  = phaseRef.current[i]
-      // Rings travel from radius 0.5 to 6, fading out as they expand
-      const radius = 0.5 + phase * 5.5
+      const radius = 0.4 + phase * maxRadius
       mesh.scale.setScalar(radius)
-      // Fade out toward the edge; glow brighter near origin on bass hit
-      const alpha  = (1 - phase) * (0.15 + bass * 0.5 + kick * 0.3)
+      // Opacity: brighter and more opaque at high bass — fades toward edge
+      const alpha  = (1 - phase) * (0.08 + bass * 0.9 + kick * 0.5)
       if (mesh.material) {
-        mesh.material.opacity = Math.max(0, alpha)
-        // Colour shifts from blue to cyan as rings expand (low freq → high freq metaphor)
-        mesh.material.color.setHSL(0.62 - phase * 0.07, 1, 0.55)
+        mesh.material.opacity = Math.max(0, Math.min(1, alpha))
+        mesh.material.color.setHSL(0.62 - phase * 0.07 - bass * 0.03, 1, 0.55 + bass * 0.15)
       }
     })
   })
 
   return (
     <group position={[0, -2.75, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-      {Array.from({ length: COUNT }).map((_, i) => (
+      {Array.from({ length: 6 }).map((_, i) => (
         <mesh key={i} ref={el => { ringsRef.current[i] = el }}>
           <ringGeometry args={[0.9, 1.0, 64]} />
           <meshBasicMaterial
@@ -477,7 +492,7 @@ function TrebleSparks({ audioDataRef }) {
     for (let i = 0; i < COUNT; i++) {
       const v = velocities[i]
       // Speed scales with treble — snare bursts give a sudden scatter
-      const speed = 1 + high * 3.5 + snare * 5
+      const speed = 0.5 + high * 7.0 + snare * 10.0
       pos[i * 3]     += v.x * speed
       pos[i * 3 + 1] += v.y * speed
       pos[i * 3 + 2] += v.z * speed
@@ -492,8 +507,8 @@ function TrebleSparks({ audioDataRef }) {
     geoRef.current.attributes.position.needsUpdate = true
 
     // Point size and opacity pulse with treble
-    matRef.current.size    = 0.02 + high * 0.06 + snare * 0.05
-    matRef.current.opacity = 0.15 + high * 0.55 + snare * 0.3
+    matRef.current.size    = 0.015 + high * 0.11 + snare * 0.09
+    matRef.current.opacity = 0.08 + high * 0.80 + snare * 0.55
     matRef.current.color.setHSL(0.58 - high * 0.06, 1, 0.7)
   })
 
@@ -533,11 +548,10 @@ function ReactiveLight({ audioDataRef }) {
     if (keyRef.current) {
       keyRef.current.position.x = Math.sin(t * 0.3) * 4
       keyRef.current.position.z = Math.cos(t * 0.3) * 2
-      keyRef.current.intensity  = 45 + bass * 50 + kick * 40
+      keyRef.current.intensity  = 20 + bass * 120 + kick * 100
     }
     if (fillRef.current) {
-      fillRef.current.intensity = 15 + energy * 20 + kick * 30
-      // Shift fill colour toward cyan on kick
+      fillRef.current.intensity = 8 + energy * 60 + kick * 80
       fillRef.current.color.setHSL(0.575 + kick * 0.04, 1, 0.5)
     }
   })
@@ -610,7 +624,7 @@ export default function HeroScene({ vignetteRef }) {
     <div className="w-full h-full">
       <Canvas
         camera={{ position: [0, 0, 6], fov: 50 }}
-        gl={{ antialias: true, alpha: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.2 }}
+        gl={{ antialias: true, alpha: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.5 }}
         shadows
         style={{ background: 'transparent' }}
       >
@@ -623,6 +637,12 @@ export default function HeroScene({ vignetteRef }) {
         <pointLight position={[-4,2,3]}  intensity={20} color="#00F3FF" />
         <pointLight position={[4,-1,-3]} intensity={10} color="#003388" />
         <ReactiveLight audioDataRef={audioDataRef} />
+
+        {/* HDR environment map — provides the reflections that make chrome look metallic.
+            'city' preset: blue/white office-window reflections sit perfectly on dark
+            chrome with the electric-blue colour palette of the site.
+            backgroundIntensity=0 keeps the skybox invisible (scene bg stays black). */}
+        <Environment preset="city" backgroundIntensity={0} environmentIntensity={1.4} />
 
         <Suspense fallback={null}>
           <Float speed={1.4} rotationIntensity={0.15} floatIntensity={0.7}>

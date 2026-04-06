@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api:*)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(npx uipro-cli:*)",
+      "Bash(claude mcp:*)",
+      "Bash(where claude:*)",
+      "Read(//c/Users/charl/OneDrive/Desktop/projects/website/$APPDATA/npm/**)",
+      "Read(//c/Users/charl/OneDrive/Desktop/projects/website/$LOCALAPPDATA/**)",
+      "Read(//c/Users/charl/AppData/Local/**)",
+      "Read(//c/Users/charl/AppData/Roaming/Claude/**)",
+      "Read(//c/Users/charl/**)",
+      "Bash(\"/c/Users/charl/AppData/Roaming/Claude/claude-code/2.1.87/claude.exe\" mcp:*)"
+    ]
+  }
+}
